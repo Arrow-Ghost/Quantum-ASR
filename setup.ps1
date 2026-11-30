@@ -44,7 +44,7 @@ Step "4/6 Installing PyTorch (CUDA 12.4) and requirements"
 & $vpy -m pip install -r requirements.txt; Must "requirements install"
 
 Step "5/6 Optional extras (failures here are OK)"
-& $vpy -m pip install cupy-cuda12x
+& $vpy -m pip install "cupy-cuda12x[ctk]"
 if ($LASTEXITCODE -ne 0) { Write-Host "cupy not installed -> torch quantum backend will be used (slower, still works)" -ForegroundColor Yellow }
 & $vpy -m pip install IndicTransToolkit
 if ($LASTEXITCODE -ne 0) { Write-Host "IndicTransToolkit not installed -> built-in fallback pre-processing will be used" -ForegroundColor Yellow }

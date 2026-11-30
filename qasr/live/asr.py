@@ -71,6 +71,9 @@ class EnglishASR:
                     name, torch_dtype=self.dtype, attn_implementation="sdpa").to(device).eval()
             except Exception:
                 self.model = WhisperForConditionalGeneration.from_pretrained(name, torch_dtype=self.dtype).to(device).eval()
+            # language/task are passed to generate(); stale forced_decoder_ids only trigger a conflict warning
+            self.model.generation_config.forced_decoder_ids = None
+            self.model.config.forced_decoder_ids = None
         log.info("English ASR: %s (%s)", cfg.live.english_asr if self.backend != "faster_whisper"
                  else cfg.models.faster_whisper_en, self.backend)
 
@@ -80,6 +83,8 @@ class EnglishASR:
             segs, _ = self.model.transcribe(wav, language="en", beam_size=1, vad_filter=False,
                                             condition_on_previous_text=False, without_timestamps=True)
             return " ".join(s.text.strip() for s in segs).strip()
-        feats = self.proc(wav, sampling_rate=16000, return_tensors="pt").input_features.to(self.device, self.dtype)
-        ids = self.model.generate(feats, language="en", task="transcribe", num_beams=1, max_new_tokens=160)
+        inp = self.proc(wav, sampling_rate=16000, return_tensors="pt", return_attention_mask=True)
+        feats = inp.input_features.to(self.device, self.dtype)
+        ids = self.model.generate(feats, attention_mask=inp.attention_mask.to(self.device), language="en",
+                                  task="transcribe", num_beams=1, max_new_tokens=160)
         return self.proc.batch_decode(ids, skip_special_tokens=True)[0].strip()

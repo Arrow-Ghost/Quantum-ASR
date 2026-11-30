@@ -150,7 +150,7 @@ Zip and send these two folders. Do **not** send `data/` or `.venv/`, which are h
 | `running scripts is disabled on this system` | Use the exact command from step 2: `powershell -ExecutionPolicy Bypass -File .\setup.ps1`. For the other scripts, run `powershell -ExecutionPolicy Bypass -File .\train.ps1` |
 | `[GATED] ai4bharat/...` or `401 / 403` errors | Open that repository link while logged in and click **Agree and access repository**. Then run `.\.venv\Scripts\hf.exe auth login` again |
 | `cuda_available False` in the self-test | Update the NVIDIA driver and reboot. Make sure setup installed the `+cu124` torch build (`.\.venv\Scripts\python -c "import torch; print(torch.__version__)"`) |
-| `cuda_kernel unavailable` | Training falls back to the torch backend automatically. To retry: `.\.venv\Scripts\pip install cupy-cuda12x`, then `.\.venv\Scripts\python -m qasr selftest` |
+| `cuda_kernel unavailable` | Training falls back to the torch backend automatically. If it says "Failed to find CUDA headers", run `.\.venv\Scripts\pip install "cupy-cuda12x[ctk]"` (adds the CUDA headers the kernel compiler needs), then `.\.venv\Scripts\python -m qasr selftest` |
 | `CUDA out of memory` | Close games and browsers. Then use smaller batches: `.\train.ps1 --set features.batch_size=32 --set train.batch_size=128` |
 | Download very slow or stuck | Leave it running; it retries by itself. To download less: `.\train.ps1 --scale 0.5` |
 | Hindi ASR slow (more than 1 s) in live mode | onnxruntime fell back to the CPU. Switch the Hindi model: `.\live.ps1 --set live.hindi_asr=indicwav2vec` |
