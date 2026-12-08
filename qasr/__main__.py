@@ -16,6 +16,7 @@
   smoketest    synthetic end-to-end run, no downloads (CPU OK)
   research     review protocol: all baselines x seeds, McNemar, learning curves, shots/noise
   simbench     fair simulator benchmark: our CUDA/C++ kernels vs PennyLane vs PyTorch
+  synth        matched bilingual TTS corpus (same voice speaks English and Hindi); needs .venv-tts
   broadcast-test  send demo captions to phones and ESP32 receivers (no models needed)
 """
 from __future__ import annotations
@@ -197,7 +198,7 @@ def main(argv=None) -> None:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("command", choices=["all", "check-access", "selftest", "download", "features", "train", "report",
                                         "export-qasm", "prefetch", "benchmark", "live", "devices", "smoketest",
-                                        "research", "simbench", "broadcast-test"])
+                                        "research", "simbench", "broadcast-test", "synth"])
     ap.add_argument("--config", default=None, help="YAML config (default configs/default.yaml)")
     ap.add_argument("--set", dest="overrides", action="append", default=[], metavar="KEY=VALUE",
                     help="override a config value, e.g. --set quantum.n_qubits=8 (repeatable)")
@@ -241,7 +242,7 @@ def main(argv=None) -> None:
         from .live.profiles import apply_profile
 
         apply_profile(cfg, args.overrides)
-    if c in ("all", "download", "features", "train", "benchmark", "selftest", "research", "simbench"):
+    if c in ("all", "download", "features", "train", "benchmark", "selftest", "research", "simbench", "synth"):
         import logging
         from datetime import datetime
 
@@ -313,6 +314,10 @@ def main(argv=None) -> None:
         from .quantum.simbench import run_simbench
 
         run_simbench(cfg)
+    elif c == "synth":
+        from .data.synth import run_synth
+
+        run_synth(cfg)
     elif c == "broadcast-test":
         cmd_broadcast_test(cfg, args)
 

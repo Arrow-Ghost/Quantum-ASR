@@ -160,6 +160,27 @@ Harder task (five Indo-Aryan languages, one training corpus, other corpora for O
 The extra languages (IndicVoices marathi/maithili/nepali/urdu, Kathbath marathi/urdu, Shrutilipi maithili/nepali) live inside the AI4Bharat datasets you already accepted in step 1.5.
 Results land in `results/research/` (and `results/indo_aryan/research/`): send those folders back too.
 
+### 7.1 Matched bilingual TTS experiment (same voice, two languages)
+
+Removes the recording-conditions confound: every CMU ARCTIC sentence is translated to Hindi and BOTH versions are spoken by the same Indic Parler-TTS voice, style and seed; test voices are never trained on; real speech (Svarah, Kathbath, Lahaja) is the out-of-domain test.
+
+1. Accept the model terms once (logged in): <https://huggingface.co/ai4bharat/indic-parler-tts>
+2. Separate TTS environment (parler-tts needs a different transformers version; needs Git installed):
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\setup_tts.ps1
+   ```
+3. Generate the corpus (1,132 sentences x 2 voices x 2 languages = 4,528 clips; resumable, a few hours on the RTX 4050):
+   ```powershell
+   .\.venv-tts\Scripts\python -m qasr synth --config configs/synth_matched.yaml
+   ```
+4. Real-speech test sets, features, full research protocol (main environment):
+   ```powershell
+   .\.venv\Scripts\python -m qasr download --config configs/synth_matched.yaml
+   .\.venv\Scripts\python -m qasr features --config configs/synth_matched.yaml
+   .\.venv\Scripts\python -m qasr research --config configs/synth_matched.yaml --seeds 5
+   ```
+Send back `results/synth/research/` and `data_synth/synth/synth_stats.json`. If your college has LDC access to TIMIT, its `PROMPTS.TXT` can replace CMU ARCTIC: `--set synth.prompts=path	o\PROMPTS.TXT`.
+
 ## 8. What to send back
 
 Zip and send these two folders. Do **not** send `data/` or `.venv/`, which are huge.

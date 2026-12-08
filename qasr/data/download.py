@@ -163,6 +163,13 @@ def build_manifest(cfg: Config, scale: float = 1.0, only: list[str] | None = Non
     for src in cfg.data.sources:
         if only and src.name not in only:
             continue
+        if src.get("kind") == "manifest":  # rows produced locally (e.g. `qasr synth`), nothing to download
+            rows = read_jsonl(root / src.path)
+            if not rows:
+                raise FileNotFoundError(f"{root / src.path} is empty - run `python -m qasr synth` first")
+            all_rows.extend(rows)
+            log.info("%-20s %d clips from %s", src.name, len(rows), src.path)
+            continue
         all_rows.extend(download_source(cfg, src, scale=scale))
     out = root / "manifest.jsonl"
     with open(out, "w", encoding="utf-8") as f:

@@ -1,0 +1,45 @@
+# Matched bilingual TTS experiment (chosen 8 Dec 2026 in response to the external review).
+# Train language ID where the ONLY difference inside each pair is the language: the same sentence
+# (English prompt + its IndicTrans2 Hindi translation), spoken by the SAME Indic Parler-TTS voice,
+# with the SAME style description and random seed. Every voice speaks both languages, and
+# train / val / test are split BY VOICE. Real human speech (Svarah, Kathbath, Lahaja) is the
+# out-of-domain test: does a model trained on matched synthetic speech transfer to real voices?
+#
+#   .\setup_tts.ps1                                                          (once: separate TTS venv)
+#   .\.venv-tts\Scripts\python -m qasr synth    --config configs/synth_matched.yaml
+#   .\.venv\Scripts\python     -m qasr download --config configs/synth_matched.yaml
+#   .\.venv\Scripts\python     -m qasr features --config configs/synth_matched.yaml
+#   .\.venv\Scripts\python     -m qasr research --config configs/synth_matched.yaml --seeds 5
+extends: default.yaml
+
+paths:
+  data_dir: data_synth
+  checkpoints_dir: checkpoints/synth
+  results_dir: results/synth
+
+synth:
+  prompts: cmu_arctic            # or a path to a text file, one sentence per line (e.g. TIMIT PROMPTS.TXT)
+  max_prompts: 1132              # all CMU ARCTIC prompts
+  translator: indictrans2        # en->hi with live.mt_en_hi; "none" only for pipeline tests
+  mt_beams: 4                    # offline, so spend beams on translation quality
+  engine: parler                 # parler | tone (tone = model-free test engine)
+  model: ai4bharat/indic-parler-tts
+  voices_per_prompt: 2           # 1,132 prompts x 2 voices x 2 languages = 4,528 clips
+  # Indic Parler-TTS named speakers (model card): Hindi Rohit, Divya, Aman, Rani; English the rest.
+  # Every voice speaks BOTH languages, so a voice never predicts the language.
+  voices: [Rohit, Divya, Aman, Rani, Thoma, Mary, Swapna, Dinesh, Meera, Jatin, Aakash, Sneha,
+           Kabir, Tisha, Priya, Tarun, Gauri, Nisha, Raghav, Kavya, Ravi, Vikas, Riya]
+  val_voices: [Mary, Kabir, Sneha]
+  test_voices: [Aman, Rani, Ravi, Kavya]   # 2 Hindi-native + 2 English voices, never trained on
+
+data:
+  labels: [hi, en]
+  sources:
+    - {name: synth_matched, kind: manifest, path: manifests/synth_matched.jsonl}
+    # ---- real human speech, test only (out-of-domain for a model trained on TTS) ----
+    - {name: svarah_en_real, repo: ai4bharat/Svarah, config: default, split: test, lang: en, max_items: 1500, audio_col: audio_filepath, text_col: text, speaker_cols: [native_place_district, gender, age-group, primary_language], force_split: test_ood}
+    - {name: kathbath_hi_real, repo: ai4bharat/Kathbath, config: hindi, split: valid, lang: hi, max_items: 1500, audio_col: audio_filepath, text_col: text, speaker_cols: [speaker_id], force_split: test_ood}
+    - {name: lahaja_hi_real, repo: ai4bharat/Lahaja, config: default, split: test, lang: hi, max_items: 1000, audio_col: audio_filepath, text_col: text, speaker_cols: [sp_id], force_split: test_ood}
+
+train:
+  source_weight: {}
