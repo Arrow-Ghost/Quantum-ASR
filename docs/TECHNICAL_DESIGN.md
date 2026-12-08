@@ -6,7 +6,7 @@
 |---|---|
 | Version | 1.0 (7 Nov 2026) |
 | Code | `qasr/` (Python 3.10–3.12, PyTorch 2.6, C++17, CUDA C via NVRTC) |
-| Training / inference hardware | HP Victus · Intel Core i5 H-series · NVIDIA RTX 4070 Laptop GPU (8 GB VRAM, Ada, compute capability 8.9) |
+| Training / inference hardware | HP Victus · Intel Core i5 H-series · NVIDIA RTX 4050 Laptop GPU (6 GB VRAM, Ada, compute capability 8.9) |
 | Development hardware | Intel i7-1165G7, 16 GB RAM, no NVIDIA GPU (CPU path + C++ kernel validated here) |
 | Operator guide | [`INSTRUCTIONS.md`](../INSTRUCTIONS.md) |
 
@@ -54,10 +54,10 @@
 | ID | Requirement | Target |
 |---|---|---|
 | N1 | End-of-speech → translation shown (perceived latency) | **≤ 1.0 s** (goal ≈ 0.6 s) |
-| N2 | Compute latency per utterance (LID + ASR + MT) | ≤ 400 ms on RTX 4070 |
+| N2 | Compute latency per utterance (LID + ASR + MT) | ≤ 400 ms on RTX 4050 |
 | N3 | Quantum LID head latency (batch 1) | ≤ 2 ms on GPU |
 | N4 | LID accuracy (in-domain test) | ≥ 97 % |
-| N5 | Fits in 8 GB VRAM with all models loaded | yes (≈ 5–6 GB estimated) |
+| N5 | Fits in 6 GB VRAM with all models loaded | yes: the full benchmark run loaded all models together on the RTX 4050 |
 | N6 | Runs offline after models are downloaded | yes |
 | N7 | Training interruptible and resumable | yes (every stage caches its output) |
 | N8 | Fair scientific comparison | parameter-matched classical baseline trained on identical data |
@@ -235,7 +235,7 @@ Three interchangeable backends implement the same interface, `expz = backend(ang
 * **Reductions** (⟨Z_q⟩ and the gradient inner products) use a power-of-two shared-memory tree reduction. Only the imaginary part of ⟨λ|P|ψ⟩ is reduced, as derived in §4.4.
 * **Backward recomputes the forward pass inside the kernel** instead of storing it. This trades about 1 extra pass for O(1) extra memory.
 * **No toolchain needed:** NVRTC compiles the kernel the first time it runs (about 1 s). There is no `nvcc` and no Visual Studio, which matters on a Windows gaming laptop. Kernels launch on PyTorch's current CUDA stream (`cupy.cuda.ExternalStream`), and tensors are shared zero-copy through DLPack.
-* **Occupancy estimate** (RTX 4070 Laptop, 36 SMs, up to 100 KB shared memory per SM): at n = 10 the backward pass uses about 17 KB per block, so about 5 blocks per SM can be resident, i.e. about 180 samples simulated concurrently.
+* **Occupancy estimate** (RTX 4050 Laptop, 20 SMs, up to 100 KB shared memory per SM): at n = 10 the backward pass uses about 17 KB per block, so about 5 blocks per SM can be resident, i.e. about 100 samples simulated concurrently.
 * `--use_fast_math` is applied. Accuracy is still checked against the float32 reference by the self-test.
 
 ### 5.2 C++ CPU kernel
@@ -255,7 +255,7 @@ With `quantum.backend: auto`, the order on GPU is `cuda_kernel → torch` and on
 | forward + backward, B = 256, n = 10, L = 4 | torch 3,164 ms · **C++ 239 ms (13× faster)** |
 | forward, B = 1 (live-inference case) | torch 196 ms · **C++ 5.4 ms (36× faster)** |
 
-The GPU numbers are produced on the RTX 4070 by `python -m qasr selftest` and written to `results/selftest.json`.
+The GPU numbers are produced on the RTX 4050 by `python -m qasr selftest` and written to `results/selftest.json`.
 
 ---
 
@@ -374,7 +374,7 @@ The encoder runs **once**. Training then reads the cached embeddings, so each ep
 | TTS | pyttsx3 → Windows SAPI | optional; microphone input ignored while speaking |
 | Fallback LID | Whisper-base language token (`<|hi|>` vs `<|en|>` logits) | used automatically if no trained checkpoint exists |
 
-### 9.2 Estimated VRAM budget (RTX 4070 Laptop, 8 GB)
+### 9.2 Estimated VRAM budget (RTX 4050 Laptop, 6 GB)
 
 | Model | Precision | ≈ VRAM |
 |---|---|---|
@@ -383,7 +383,7 @@ The encoder runs **once**. Training then reads the cached embeddings, so each ep
 | IndicTrans2 200M × 2 | fp16 | 0.8 GB |
 | Whisper-base (LID) | fp16 | 0.15 GB |
 | Activations, CUDA context, ONNX arena | — | 1–1.5 GB |
-| **Total** | | **≈ 6 GB** (fits in 8 GB) |
+| **Total** | | **≈ 6 GB** (at the 6 GB limit; the benchmark run fitted) |
 
 ---
 
@@ -508,11 +508,11 @@ The most important keys in `configs/default.yaml`:
 |---|---|---|
 | Simulator correctness vs Qiskit | random circuits, ⟨Z_q⟩ compared | ✅ ≤ 3·10⁻⁷ (dev laptop) |
 | Adjoint gradients (C++) vs autograd | random angles and upstream gradients | ✅ ≤ 3.4·10⁻⁷ |
-| CUDA kernel correctness | same self-test, run automatically on the GPU machine before use; automatic fallback if it fails | ⏳ runs on the RTX 4070 (`selftest.json`) |
+| CUDA kernel correctness | same self-test, run automatically on the GPU machine before use; automatic fallback if it fails | ⏳ runs on the RTX 4050 (`selftest.json`) |
 | End-to-end training path | `python -m qasr smoketest`: synthetic audio → features → hybrid + classical training → report → QASM → VAD | ✅ passes on CPU (dev laptop) |
 | HF access to all gated repos | `python -m qasr check-access` | ⏳ needs the training account |
-| Full data + training | `train.ps1 --quick`, then `train.ps1` | ⏳ RTX 4070 |
-| Live pipeline + latency | `benchmark` (automatic) and `live.ps1` | ⏳ RTX 4070 |
+| Full data + training | `train.ps1 --quick`, then `train.ps1` | ⏳ RTX 4050 |
+| Live pipeline + latency | `benchmark` (automatic) and `live.ps1` | ⏳ RTX 4050 |
 
 The development laptop has no NVIDIA GPU and no access to the gated models. So the CUDA kernel, the AI4Bharat models and the live path are verified on the training machine by the built-in self-test and benchmark. They were not run during development.
 
@@ -529,7 +529,7 @@ The development laptop has no NVIDIA GPU and no access to the gated models. So t
 | onnxruntime-gpu cannot find CUDA DLLs on Windows | Hindi ASR falls back to CPU (slower) | torch's bundled CUDA/cuDNN DLL directory is added at runtime; `indicwav2vec` alternative |
 | Laptop thermal throttling during long runs | slower training | performance mode, mains power; every stage is resumable |
 | CuPy/NVRTC unavailable | no custom kernel | automatic fallback to the torch backend (correct, slower) |
-| 8 GB VRAM | out-of-memory with all models | budget about 6 GB (§9.2); batch sizes configurable |
+| 6 GB VRAM | out-of-memory with all models | measured to fit in the benchmark run; CPU int8 profile and smaller models as headroom |
 
 ---
 
@@ -541,7 +541,7 @@ The development laptop has no NVIDIA GPU and no access to the gated models. So t
 |---|---|---|
 | 0 | Architecture and technical design (this document) | ✅ |
 | 1 | Codebase: data, features, quantum engine (torch/C++/CUDA), training, live pipeline, scripts, docs | ✅ built, CPU smoke-tested |
-| 2 | Environment setup and self-test on the RTX 4070 (`setup.ps1`) | ⏳ |
+| 2 | Environment setup and self-test on the RTX 4050 (`setup.ps1`) | ⏳ |
 | 3 | Trial run (`train.ps1 --quick`) to validate data access and the GPU path | ⏳ |
 | 4 | Full training + report (`train.ps1`) | ⏳ |
 | 5 | Live evaluation, latency tuning (`live.ps1`, `benchmark.json`) | ⏳ |

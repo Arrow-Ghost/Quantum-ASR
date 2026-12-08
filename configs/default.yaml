@@ -20,6 +20,7 @@ paths:
 #    label 0 = Hindi (hi), label 1 = English (en)
 # ---------------------------------------------------------------------
 data:
+  labels: [hi, en]        # class order; every source's lang must be listed here
   sample_rate: 16000
   min_duration_s: 0.8
   max_store_s: 12.0       # longer clips are center-cropped before saving
@@ -64,6 +65,7 @@ data:
       text_col: text
       # Svarah has no speaker id -> demographic tuple used as speaker proxy
       speaker_cols: [native_place_district, gender, age-group, primary_language]
+      ood_fraction: 0.15           # these speakers/districts never train: Indian-English OOD test
     - name: librispeech_en         # volume / balance for English
       repo: openslr/librispeech_asr
       config: clean
@@ -119,14 +121,15 @@ quantum:
   n_qubits: 10
   n_layers: 4
   entangler: ring                # ring | line
-  backend: auto                  # auto | cuda_kernel | cpu_kernel | torch
+  backend: auto                  # auto | cuda_kernel | cpu_kernel | torch | pennylane[:<device>]
+  pennylane_device: lightning.qubit   # lightning.qubit | lightning.gpu | lightning.kokkos | default.qubit
   cuda_block_threads: 256
 
 # ---------------------------------------------------------------------
 # 4. TRAINING
 # ---------------------------------------------------------------------
 train:
-  models: [hybrid, classical]    # classical = parameter-matched baseline
+  models: [hybrid, classical]    # main run; `python -m qasr research` trains the full baseline set
   epochs: 40
   batch_size: 256
   lr: 0.003
@@ -143,6 +146,7 @@ train:
 # 5. LIVE PIPELINE
 # ---------------------------------------------------------------------
 live:
+  profile: gpu                   # gpu (fp16, CUDA) | cpu (int8, no GPU needed) -- see qasr/live/profiles.py
   input_device: null             # null = system default microphone
   chunk_samples: 512             # 32 ms @16 kHz (Silero VAD frame)
   vad_start_threshold: 0.5
@@ -169,3 +173,22 @@ models:
   indicconformer: ai4bharat/indic-conformer-600m-multilingual
   indicwav2vec: ai4bharat/indicwav2vec-hindi
   faster_whisper_en: distil-large-v3
+
+# ---------------------------------------------------------------------
+# 6. BROADCAST to the audience (see docs/DEPLOYMENT.md)
+# ---------------------------------------------------------------------
+broadcast:
+  web: true                      # phones: http://<central-ip>:8080 (QR printed at start)
+  http_port: 8080
+  ws_port: 8765
+  send_partial: true             # push the transcript as soon as ASR finishes, translation follows
+  history: 50                    # sentences kept for late joiners
+  gateway_port: null             # e.g. COM5 or /dev/ttyUSB0 -> ESP32 gateway -> ESP-NOW receivers
+  gateway_baud: 921600
+  display_width: 128             # receiver screen (SSD1306 128x64 by default)
+  display_height: 64
+  font_size: 14
+  font_hi: null                  # Devanagari font file; null = auto (Nirmala UI / Noto Sans Devanagari)
+  font_en: null                  # Latin font file; null = auto (Segoe UI / DejaVu Sans)
+  repeat: 2                      # each radio packet is sent this many times (broadcast has no ACK)
+  page_ms: 3500                  # receivers show each screen page this long

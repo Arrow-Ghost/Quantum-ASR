@@ -23,7 +23,7 @@ import numpy as np
 import torch
 
 from ..utils import get_logger
-from .circuit import CircuitSpec
+from .circuit import CNOT, RX, RY, RZ, CircuitSpec
 from .torch_sim import TorchSimulator
 
 log = get_logger("qasr.quantum")
@@ -196,6 +196,44 @@ class CudaKernelBackend:
         return _CudaFn.apply(angles, self)
 
 
+# ================================================================== PennyLane
+class PennyLaneBackend:
+    """Same circuit on a PennyLane device (lightning.qubit / lightning.gpu / lightning.kokkos /
+    default.qubit). Used as an industry-standard reference and for the fair simulator benchmark;
+    batches use PennyLane parameter broadcasting, gradients use the device's adjoint method."""
+
+    name = "pennylane"
+
+    def __init__(self, spec: CircuitSpec, device: torch.device, pl_device: str = "lightning.qubit"):
+        import pennylane as qml
+
+        self.qml, self.spec, self.torch_device = qml, spec, device
+        self.dev = qml.device(pl_device, wires=spec.n_qubits)
+        self.name = f"pennylane:{pl_device}"
+        diff = "backprop" if pl_device == "default.qubit" else "adjoint"
+        ops = {RX: qml.RX, RY: qml.RY, RZ: qml.RZ}
+        gates = list(zip(spec.gate_type, spec.q0, spec.q1, spec.angle_idx))
+        n = spec.n_qubits
+
+        @qml.qnode(self.dev, interface="torch", diff_method=diff)
+        def circuit(angles):
+            for t, q0, q1, a in gates:
+                if t == CNOT:
+                    qml.CNOT(wires=[q0, q1])
+                else:
+                    ops[t](angles[..., a], wires=q0)
+            return [qml.expval(qml.PauliZ(q)) for q in range(n)]
+
+        self.circuit = circuit
+
+    def __call__(self, angles: torch.Tensor) -> torch.Tensor:
+        out = self.circuit(angles.to("cpu", torch.float64))
+        out = torch.stack(list(out), dim=-1)
+        if out.dim() == 1:  # batch of one comes back unbatched
+            out = out.unsqueeze(0)
+        return out.to(angles.device, torch.float32)
+
+
 # ================================================================== selection
 def self_test(backend, spec: CircuitSpec, device: torch.device, batch: int = 7, tol: float = 2e-4) -> float:
     """Compare forward values and adjoint gradients with the torch reference."""
@@ -217,7 +255,15 @@ def self_test(backend, spec: CircuitSpec, device: torch.device, batch: int = 7, 
     return err
 
 
-def make_backend(spec: CircuitSpec, device: torch.device, preference: str = "auto", threads: int = 256):
+def make_backend(spec: CircuitSpec, device: torch.device, preference: str = "auto", threads: int = 256,
+                 pl_device: str = "lightning.qubit"):
+    if preference.startswith("pennylane"):
+        # "pennylane" or "pennylane:<device>"
+        dev = preference.split(":", 1)[1] if ":" in preference else pl_device
+        be = PennyLaneBackend(spec, device, dev)
+        err = self_test(be, spec, device)
+        log.info("quantum backend %s passed self-test (max err %.1e)", be.name, err)
+        return be
     if preference == "auto":
         order = ["cuda_kernel", "torch"] if device.type == "cuda" else ["cpu_kernel", "torch"]
     else:

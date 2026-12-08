@@ -27,10 +27,26 @@ pyyaml>=6.0
 tqdm>=4.66
 jiwer>=3.0
 
+# --- quantum reference backend + fair simulator benchmark (python -m qasr simbench)
+pennylane>=0.40
+pennylane-lightning>=0.40
+
+# --- CPU int8 profile (English ASR on CTranslate2)
+faster-whisper>=1.1
+
+# --- audience broadcast: phones (WebSocket) + ESP32 receivers (serial gateway, shaped Devanagari)
+websockets>=13.0
+pyserial>=3.5
+uharfbuzz>=0.39
+freetype-py>=2.4
+pillow>=10.0
+qrcode>=7.4
+psutil>=5.9
+
 # --- optional text-to-speech (Windows SAPI voices)
 pyttsx3>=2.90 ; sys_platform == "win32"
 
 # Optional extras installed by the setup scripts if possible (failure is OK):
 #   cupy-cuda12x        -> custom CUDA quantum kernel (fastest backend)
 #   IndicTransToolkit   -> official IndicTrans2 pre/post-processing
-#   faster-whisper      -> alternative English ASR backend
+#   pennylane-lightning-gpu / -kokkos -> GPU PennyLane devices for simbench (Linux/WSL)

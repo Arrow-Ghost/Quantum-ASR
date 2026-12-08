@@ -1,12 +1,18 @@
-"""Live speech translation:  mic -> VAD -> quantum LID -> ASR -> MT -> screen (+TTS).
+r"""Live speech translation on the central device.
 
-Threads
-  audio callback  : copies 32 ms frames into a queue (never blocks)
-  main thread     : runs Silero VAD, cuts utterances
-  worker thread   : LID -> ASR -> MT on the GPU, prints results
+  mic -> VAD -> [stage A: LID + ASR] -> [stage B: MT] -> screen, log, TTS, broadcast hub
+                                     \-> partial caption to phones (transcript first)
+
+Threads (no stage ever waits for a slower one downstream):
+  audio callback : copies 32 ms frames into a queue (never blocks)
+  main thread    : Silero VAD, cuts utterances
+  stage A worker : language ID + speech recognition (GPU / int8 CPU)
+  stage B worker : translation, output, broadcast
+Stage B translates sentence N while stage A already recognises sentence N+1.
 """
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import queue
@@ -41,14 +47,16 @@ class LivePipeline:
             torch.backends.cuda.matmul.allow_tf32 = True
             torch.backends.cudnn.benchmark = True
         t0 = time.time()
-        log.info("Loading models on %s ...", self.device)
+        log.info("Loading models on %s (profile %s) ...", self.device, lv.get("profile", "gpu"))
         self.lid = LanguageIdentifier(cfg, self.device)
         self.asr = {"hi": HindiASR(cfg, self.device), "en": EnglishASR(cfg, self.device)}
-        self.mt = {"hi": Translator(lv.mt_hi_en, "hi", "en", self.device, lv.mt_num_beams, lv.mt_max_length),
-                   "en": Translator(lv.mt_en_hi, "en", "hi", self.device, lv.mt_num_beams, lv.mt_max_length)}
+        int8 = bool(lv.get("mt_int8")) and self.device.type == "cpu"
+        self.mt = {"hi": Translator(lv.mt_hi_en, "hi", "en", self.device, lv.mt_num_beams, lv.mt_max_length, int8),
+                   "en": Translator(lv.mt_en_hi, "en", "hi", self.device, lv.mt_num_beams, lv.mt_max_length, int8)}
         self.min_conf = float(lv.lid_min_confidence)
         self.prev_lang = "hi"
         self.timer = Timer()
+        self.ids = itertools.count(1)
         self.warmup()
         log.info("All models ready in %.1fs", time.time() - t0)
 
@@ -65,7 +73,8 @@ class LivePipeline:
         self.mt["en"]("hello")
         self.timer = Timer()
 
-    def process(self, wav: np.ndarray, force_lang: str | None = None) -> dict:
+    # ---- stage A
+    def recognize(self, wav: np.ndarray, force_lang: str | None = None) -> dict:
         sync = self.device.type == "cuda"
         t0 = time.perf_counter()
         with self.timer("lid", sync):
@@ -73,27 +82,41 @@ class LivePipeline:
         raw_lang = lang
         if force_lang:
             lang = force_lang
-        elif conf < self.min_conf:
+        elif conf < self.min_conf or lang not in OTHER:
             lang = self.prev_lang  # ambiguous -> keep the conversation's current language
         self.prev_lang = lang
         with self.timer(f"asr_{lang}", sync):
             text = self.asr[lang](wav)
-        with self.timer(f"mt_{lang}_{OTHER[lang]}", sync):
-            translation = self.mt[lang](text) if text else ""
-        total = (time.perf_counter() - t0) * 1000
+        return {"id": next(self.ids), "lang": lang, "lid_raw": raw_lang, "lid_conf": round(conf, 4), "text": text,
+                "target": OTHER[lang], "audio_s": round(len(wav) / SR, 2),
+                "asr_ms": round((time.perf_counter() - t0) * 1000, 1), "_t0": t0}
+
+    # ---- stage B
+    def translate(self, r: dict) -> dict:
+        sync = self.device.type == "cuda"
+        with self.timer(f"mt_{r['lang']}_{r['target']}", sync):
+            r["translation"] = self.mt[r["lang"]](r["text"]) if r["text"] else ""
+        total = (time.perf_counter() - r.pop("_t0")) * 1000
         self.timer.records.setdefault("total_processing", []).append(total)
-        return {"lang": lang, "lid_raw": raw_lang, "lid_conf": round(conf, 4), "text": text,
-                "translation": translation, "target": OTHER[lang], "audio_s": round(len(wav) / SR, 2),
-                "processing_ms": round(total, 1)}
+        r["processing_ms"] = round(total, 1)
+        return r
+
+    def process(self, wav: np.ndarray, force_lang: str | None = None) -> dict:
+        return self.translate(self.recognize(wav, force_lang))
 
 
-def _print_result(r: dict, endpoint_ms: float) -> None:
+def _event(r: dict, stage: str) -> dict:
+    return {"id": r["id"], "stage": stage, "src": r["lang"], "tgt": r["target"], "text": r["text"],
+            "translation": r.get("translation", ""), "lid_conf": r["lid_conf"]}
+
+
+def _print_result(r: dict, endpoint_ms: float, extra: str = "") -> None:
     src, tgt = r["lang"], r["target"]
     perceived = r["processing_ms"] + endpoint_ms
     print(f"{C['dim']}[{src.upper()}->{tgt.upper()} | LID {r['lid_conf']:.2f} | audio {r['audio_s']:.1f}s | "
-          f"compute {r['processing_ms']:.0f} ms | ~{perceived:.0f} ms after you stopped]{C['r']}")
+          f"compute {r['processing_ms']:.0f} ms | ~{perceived:.0f} ms after you stopped{extra}]{C['r']}")
     print(f"  {C[src]}{r['text'] or '(nothing recognised)'}{C['r']}")
-    if r["translation"]:
+    if r.get("translation"):
         print(f"  {C['b']}{C[tgt]}{r['translation']}{C['r']}")
     print(flush=True)
 
@@ -113,11 +136,17 @@ def list_devices() -> None:
     print(f"\nDefault input device: {sd.default.device[0]}")
 
 
-def run_live(cfg: Config, file: str | None = None, speak: bool | None = None) -> None:
+def run_live(cfg: Config, file: str | None = None, speak: bool | None = None, broadcast: bool = False,
+             gateway: str | None = None) -> None:
     from .vad import Segmenter
 
     if os.name == "nt":
         os.system("")  # enable ANSI colours in the Windows console
+    hub = None
+    if broadcast or gateway or cfg.broadcast.get("gateway_port"):
+        from ..broadcast.hub import BroadcastHub
+
+        hub = BroadcastHub(cfg, web=True if broadcast else None, gateway_port=gateway)
     pipe = LivePipeline(cfg)
     seg = Segmenter(cfg.live)
     endpoint_ms = float(cfg.live.min_silence_ms)
@@ -129,53 +158,79 @@ def run_live(cfg: Config, file: str | None = None, speak: bool | None = None) ->
         speaker = Speaker()
     sess = _session_file(cfg)
     chunk = int(cfg.live.chunk_samples)
+    q_seg: queue.Queue = queue.Queue()
+    q_mt: queue.Queue = queue.Queue()
+    stop = threading.Event()
+    done = threading.Event()
 
-    def handle(wav: np.ndarray) -> None:
-        r = pipe.process(wav)
-        _print_result(r, endpoint_ms)
-        if sess:
-            with open(sess, "a", encoding="utf-8") as f:
-                f.write(json.dumps({"time": datetime.now().isoformat(timespec="seconds"), **r},
-                                   ensure_ascii=False) + "\n")
-        if speaker and r["translation"]:
-            speaker.say(r["translation"], r["target"])
+    def stage_a():
+        while not stop.is_set() or not q_seg.empty():
+            try:
+                wav = q_seg.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            if wav is None:
+                q_mt.put(None)
+                return
+            try:
+                r = pipe.recognize(wav)
+                if hub and r["text"]:
+                    hub.publish(_event(r, "asr"))
+                q_mt.put(r)
+            except Exception as e:
+                log.exception("recognition failed: %s", e)
+
+    def stage_b():
+        while True:
+            try:
+                r = q_mt.get(timeout=0.1)
+            except queue.Empty:
+                if stop.is_set() and q_seg.empty() and q_mt.empty() and not a.is_alive():
+                    break
+                continue
+            if r is None:
+                break
+            try:
+                r = pipe.translate(r)
+                if hub:
+                    hub.publish(_event(r, "final"))
+                _print_result(r, endpoint_ms, f" | {hub.status()}" if hub else "")
+                if sess:
+                    with open(sess, "a", encoding="utf-8") as f:
+                        f.write(json.dumps({"time": datetime.now().isoformat(timespec="seconds"), **r},
+                                           ensure_ascii=False) + "\n")
+                if speaker and r["translation"]:
+                    speaker.say(r["translation"], r["target"])
+            except Exception as e:
+                log.exception("translation failed: %s", e)
+        done.set()
+
+    a = threading.Thread(target=stage_a, daemon=True, name="stage-a")
+    b = threading.Thread(target=stage_b, daemon=True, name="stage-b")
+    a.start()
+    b.start()
 
     if file:  # offline replay of a recording through the same streaming path
         x = load_audio(file)
         print(f"{C['b']}Replaying {file} ({len(x) / SR:.1f}s){C['r']}\n")
         for i in range(0, len(x) - chunk + 1, chunk):
             for s in seg.push(x[i:i + chunk]):
-                handle(s)
+                q_seg.put(s)
         tail = seg.flush()
         if tail is not None:
-            handle(tail)
+            q_seg.put(tail)
+        q_seg.put(None)
+        done.wait()
         _print_latency(pipe)
         return
 
     import sounddevice as sd
 
     q_audio: queue.Queue = queue.Queue()
-    q_seg: queue.Queue = queue.Queue()
-    stop = threading.Event()
 
     def callback(indata, frames, t, status):
-        if status:
-            log.debug("audio status: %s", status)
         q_audio.put(indata[:, 0].copy())
 
-    def worker():
-        while not stop.is_set():
-            try:
-                wav = q_seg.get(timeout=0.2)
-            except queue.Empty:
-                continue
-            try:
-                handle(wav)
-            except Exception as e:
-                log.exception("processing failed: %s", e)
-
-    th = threading.Thread(target=worker, daemon=True)
-    th.start()
     dev = cfg.live.input_device
     print(f"{C['b']}Listening (device: {dev if dev is not None else 'default'}). Speak Hindi or English. "
           f"Ctrl+C to stop.{C['r']}\n", flush=True)
@@ -196,7 +251,8 @@ def run_live(cfg: Config, file: str | None = None, speak: bool | None = None) ->
         print("\nStopping ...")
     finally:
         stop.set()
-        th.join(timeout=5)
+        q_seg.put(None)
+        done.wait(timeout=10)
         _print_latency(pipe)
         if sess:
             print(f"Session log: {sess}")

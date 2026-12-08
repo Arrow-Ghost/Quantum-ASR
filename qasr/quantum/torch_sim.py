@@ -19,18 +19,20 @@ class TorchSimulator:
     def _cnot_perm(self, c: int, t: int, device) -> torch.Tensor:
         key = (c, t, str(device))
         if key not in self._perm_cache:
-            idx = torch.arange(2 ** self.spec.n_qubits, device=device)
-            flip = ((idx >> c) & 1).bool()
-            self._perm_cache[key] = torch.where(flip, idx ^ (1 << t), idx)
+            with torch.inference_mode(False):  # cached tensors must stay usable by autograd later
+                idx = torch.arange(2 ** self.spec.n_qubits, device=device)
+                flip = ((idx >> c) & 1).bool()
+                self._perm_cache[key] = torch.where(flip, idx ^ (1 << t), idx)
         return self._perm_cache[key]
 
     def _z_signs(self, device) -> torch.Tensor:
         key = (str(device),)
         if key not in self._sign_cache:
-            n = self.spec.n_qubits
-            idx = torch.arange(2 ** n, device=device)
-            bits = torch.stack([(idx >> q) & 1 for q in range(n)], dim=1)  # [D, n]
-            self._sign_cache[key] = (1 - 2 * bits).to(torch.float32)
+            with torch.inference_mode(False):
+                n = self.spec.n_qubits
+                idx = torch.arange(2 ** n, device=device)
+                bits = torch.stack([(idx >> q) & 1 for q in range(n)], dim=1)  # [D, n]
+                self._sign_cache[key] = (1 - 2 * bits).to(torch.float32)
         return self._sign_cache[key]
 
     def state(self, angles: torch.Tensor) -> torch.Tensor:

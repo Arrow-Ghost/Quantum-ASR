@@ -31,7 +31,7 @@ def _basic_preprocess(text: str, src: str, tgt: str) -> str:
 
 class Translator:
     def __init__(self, model_name: str, src: str, tgt: str, device: torch.device, num_beams: int = 1,
-                 max_length: int = 256):
+                 max_length: int = 256, int8: bool = False):
         from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
 
         self.src, self.tgt = CODES[src], CODES[tgt]
@@ -40,9 +40,14 @@ class Translator:
         dtype = torch.float16 if device.type == "cuda" else torch.float32
         self.model = AutoModelForSeq2SeqLM.from_pretrained(model_name, trust_remote_code=True,
                                                            torch_dtype=dtype).to(device).eval()
+        if int8 and device.type == "cpu":
+            from .asr import quantize_int8
+
+            self.model = quantize_int8(self.model)
         self.ip = _load_indic_processor()
         self.use_cache = True
-        log.info("MT %s -> %s: %s (IndicTransToolkit: %s)", src, tgt, model_name, "yes" if self.ip else "fallback")
+        log.info("MT %s -> %s: %s%s (IndicTransToolkit: %s)", src, tgt, model_name, " int8" if int8 else "",
+                 "yes" if self.ip else "fallback")
 
     def _generate(self, inputs):
         return self.model.generate(**inputs, use_cache=self.use_cache, min_length=0, max_length=self.max_length,

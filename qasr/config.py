@@ -50,10 +50,25 @@ def apply_overrides(cfg: dict, overrides: Iterable[str]) -> None:
         node[parts[-1]] = _wrap(_parse_value(value))
 
 
+def _merge(base: dict, over: dict) -> dict:
+    out = dict(base)
+    for k, v in over.items():
+        out[k] = _merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+    return out
+
+
+def _read_yaml(path: Path) -> dict:
+    with open(path, "r", encoding="utf-8") as f:
+        raw = yaml.safe_load(f) or {}
+    parent = raw.pop("extends", None)
+    if parent:  # lists (e.g. data.sources) are replaced, dicts are merged
+        raw = _merge(_read_yaml((path.parent / parent).resolve()), raw)
+    return raw
+
+
 def load_config(path: str | os.PathLike | None = None, overrides: Iterable[str] = ()) -> Config:
     path = Path(path) if path else DEFAULT_CONFIG
-    with open(path, "r", encoding="utf-8") as f:
-        raw = yaml.safe_load(f)
+    raw = _read_yaml(path)
     cfg = _wrap(copy.deepcopy(raw))
     apply_overrides(cfg, overrides)
     env_data = os.environ.get("QASR_DATA_DIR")

@@ -3,11 +3,11 @@
 **What this project does:** listens to live speech, works out whether it is **Hindi or English**, transcribes it, and **translates it into the other language** (Hindi → English, English → Hindi) within about a second.
 The language detection runs on a **hybrid quantum–classical model**: a 10-qubit variational circuit simulated on your GPU by a custom CUDA kernel. You train that model here.
 
-Every step is one command. If one breaks, the [Troubleshooting](#7-troubleshooting) table at the end covers the common problems.
+Every step is one command. If one breaks, the [Troubleshooting](#9-troubleshooting) table at the end covers the common problems.
 
 | | |
 |---|---|
-| Target machine | HP Victus, Intel i5-H, NVIDIA RTX 4070 Laptop GPU, Windows 11 |
+| Target machine | HP Victus, Intel i5-H, NVIDIA RTX 4050 Laptop GPU (6 GB), Windows 11 |
 | Your time needed | about 20 minutes of setup; everything after that runs unattended |
 | Machine time | trial run about 30 min · full run about 2–4 h (mostly downloading) |
 | Disk space | **at least 60 GB free** (data about 8 GB, models about 8 GB, Python packages about 8 GB, plus headroom) |
@@ -23,7 +23,7 @@ Every step is one command. If one breaks, the [Troubleshooting](#7-troubleshooti
    ```powershell
    nvidia-smi
    ```
-   You should see "NVIDIA GeForce RTX 4070 Laptop GPU".
+   You should see "NVIDIA GeForce RTX 4050 Laptop GPU".
 3. **Install Python 3.11** from <https://www.python.org/downloads/release/python-3119/> ("Windows installer 64-bit").
    On the first installer screen, tick **"Add python.exe to PATH"**.
 4. **Create a free Hugging Face account** at <https://huggingface.co/join>.
@@ -87,7 +87,7 @@ This uses 5 % of the data and 5 epochs, so it runs every stage quickly: download
 
 The stages, in order:
 
-| # | Stage | What happens | Approx. time on RTX 4070 |
+| # | Stage | What happens | Approx. time on RTX 4050 |
 |---|---|---|---|
 | 1 | access check + self-test | as in setup | 1 min |
 | 2 | download | streams about 58k clips (27k Hindi, 27k English, 4k out-of-domain test) from AI4Bharat + LibriSpeech, saved as 16 kHz FLAC in `data/clips` | 1–3 h (depends on internet) |
@@ -130,7 +130,37 @@ Tips:
 - Hindi speech output needs a Hindi Windows voice: Settings → Time & language → Speech → **Add voices** → Hindi.
 - Use **Windows Terminal**, the default on Windows 11, so Devanagari text displays correctly.
 
-## 6. What to send back
+## 6. Audience broadcast (phones + ESP32 receivers)
+
+```powershell
+.\live.ps1 --broadcast                  # phones on the same Wi-Fi: open the URL / scan the QR printed at start
+.\live.ps1 --broadcast --gateway COM5   # also feed the ESP32 gateway on COM5 -> ESP-NOW receivers
+.\.venv\Scripts\python -m qasr broadcast-test --gateway COM5   # test phones + receivers without any model
+```
+
+Allow Python through the Windows firewall (Private networks) when Windows asks, or phones cannot connect.
+Hardware, wiring and flashing: `firmware/README.md`. Full architecture: `docs/DEPLOYMENT.md`.
+
+## 7. Research protocol (external review, 4 Dec 2026)
+
+```powershell
+.\.venv\Scripts\python -m qasr research --seeds 5          # 6 models x 5 seeds, McNemar, learning curves, shots/noise
+.\.venv\Scripts\python -m qasr research --whisper-baseline # + Whisper's own language token as a baseline
+.\.venv\Scripts\python -m qasr simbench                    # our kernels vs PennyLane vs PyTorch
+```
+
+Harder task (five Indo-Aryan languages, one training corpus, other corpora for OOD):
+
+```powershell
+.\.venv\Scripts\python -m qasr download --config configs/indo_aryan.yaml
+.\.venv\Scripts\python -m qasr features --config configs/indo_aryan.yaml
+.\.venv\Scripts\python -m qasr research --config configs/indo_aryan.yaml --seeds 5
+```
+
+The extra languages (IndicVoices marathi/maithili/nepali/urdu, Kathbath marathi/urdu, Shrutilipi maithili/nepali) live inside the AI4Bharat datasets you already accepted in step 1.5.
+Results land in `results/research/` (and `results/indo_aryan/research/`): send those folders back too.
+
+## 8. What to send back
 
 Zip and send these two folders. Do **not** send `data/` or `.venv/`, which are huge.
 
@@ -143,7 +173,7 @@ Zip and send these two folders. Do **not** send `data/` or `.venv/`, which are h
   - `logs/`
 - `checkpoints/` contains `hybrid_best.pt` and `classical_best.pt` (small files)
 
-## 7. Troubleshooting
+## 9. Troubleshooting
 
 | Problem | Fix |
 |---|---|
@@ -155,6 +185,8 @@ Zip and send these two folders. Do **not** send `data/` or `.venv/`, which are h
 | Download very slow or stuck | Leave it running; it retries by itself. To download less: `.\train.ps1 --scale 0.5` |
 | Hindi ASR slow (more than 1 s) in live mode | onnxruntime fell back to the CPU. Switch the Hindi model: `.\live.ps1 --set live.hindi_asr=indicwav2vec` |
 | Translation error mentioning `past_key_values` / cache | The code retries without the cache automatically. If it still fails, report the error |
+| Phones show "Reconnecting…" | Phone and laptop must be on the same Wi-Fi; allow Python in Windows Firewall (Private); guest/hotel Wi-Fi often blocks device-to-device traffic, so use your own router |
+| ESP32 receivers stay on "no signal" | Gateway and receivers must use the same `QASR_CHANNEL`; check the gateway prints `#ok=` lines in Arduino Serial Monitor (921600 baud) |
 | Wrong microphone | `.\live.ps1 devices`, then `.\live.ps1 --device N` |
 | Want lower latency | `--set live.min_silence_ms=250` (cuts sentences sooner) or `--set live.hindi_asr_decoding=ctc` (already the default) |
 

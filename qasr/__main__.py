@@ -14,10 +14,14 @@
   live         live microphone translation (--file x.wav to replay a recording)
   devices      list audio input devices
   smoketest    synthetic end-to-end run, no downloads (CPU OK)
+  research     review protocol: all baselines x seeds, McNemar, learning curves, shots/noise
+  simbench     fair simulator benchmark: our CUDA/C++ kernels vs PennyLane vs PyTorch
+  broadcast-test  send demo captions to phones and ESP32 receivers (no models needed)
 """
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import platform
 import shutil
@@ -137,6 +141,29 @@ def cmd_smoketest(cfg) -> None:
     log.info("SMOKETEST PASSED - outputs in %s", root)
 
 
+def cmd_broadcast_test(cfg, args) -> None:
+    """Exercise the whole audience path (phones + ESP32 receivers) with canned sentences."""
+    from .broadcast.hub import BroadcastHub
+
+    hub = BroadcastHub(cfg, web=True, gateway_port=args.gateway)
+    demo = [("hi", "en", "नमस्ते, आज के व्याख्यान में आपका स्वागत है।", "Hello, welcome to today's lecture."),
+            ("en", "hi", "Today we will talk about quantum computing.", "आज हम क्वांटम कंप्यूटिंग के बारे में बात करेंगे।"),
+            ("hi", "en", "क्या सबको आवाज़ ठीक से सुनाई दे रही है?", "Can everyone hear the audio properly?")]
+    print("Sending a demo sentence every 4 s. Open the URL above on a phone. Ctrl+C to stop.")
+    try:
+        for i in itertools.count(1):
+            src, tgt, text, tr = demo[(i - 1) % len(demo)]
+            hub.publish({"id": i, "stage": "asr", "src": src, "tgt": tgt, "text": text, "translation": "",
+                         "lid_conf": 1.0})
+            time.sleep(0.4)
+            hub.publish({"id": i, "stage": "final", "src": src, "tgt": tgt, "text": text, "translation": tr,
+                         "lid_conf": 1.0})
+            print(f"[{i}] {tr}   ({hub.status()})", flush=True)
+            time.sleep(4)
+    except KeyboardInterrupt:
+        pass
+
+
 def cmd_all(cfg, args) -> None:
     from .access import check_access
     from .data.download import build_manifest
@@ -169,7 +196,8 @@ def main(argv=None) -> None:
     ap = argparse.ArgumentParser(prog="python -m qasr", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("command", choices=["all", "check-access", "selftest", "download", "features", "train", "report",
-                                        "export-qasm", "prefetch", "benchmark", "live", "devices", "smoketest"])
+                                        "export-qasm", "prefetch", "benchmark", "live", "devices", "smoketest",
+                                        "research", "simbench", "broadcast-test"])
     ap.add_argument("--config", default=None, help="YAML config (default configs/default.yaml)")
     ap.add_argument("--set", dest="overrides", action="append", default=[], metavar="KEY=VALUE",
                     help="override a config value, e.g. --set quantum.n_qubits=8 (repeatable)")
@@ -177,7 +205,15 @@ def main(argv=None) -> None:
                     help="small trial run: 5%% of the data, 5 epochs, 20 benchmark clips")
     ap.add_argument("--scale", type=float, default=1.0, help="fraction of each source's max_items to download")
     ap.add_argument("--only", nargs="*", help="download only these source names")
-    ap.add_argument("--model", default="both", choices=["hybrid", "classical", "both"])
+    ap.add_argument("--model", default="both",
+                    help="train: hybrid | classical | fourier | identity | frozen | linear | both | all")
+    ap.add_argument("--models", help="research: comma-separated model list (default: all six)")
+    ap.add_argument("--seeds", type=int, default=5, help="research: number of seeds")
+    ap.add_argument("--curve", default="50,100,500,1000", help="research: clips per language ('' to skip)")
+    ap.add_argument("--whisper-baseline", action="store_true", help="research: also score Whisper's own LID token")
+    ap.add_argument("--profile", choices=["gpu", "cpu"], help="live/benchmark/prefetch: hardware profile")
+    ap.add_argument("--broadcast", action="store_true", help="live: serve phone captions over Wi-Fi")
+    ap.add_argument("--gateway", help="live: serial port of the ESP32 gateway, e.g. COM5 or /dev/ttyUSB0")
     ap.add_argument("--file", help="live: replay this audio file instead of the microphone")
     ap.add_argument("--speak", action="store_true", help="live: speak the translation (TTS)")
     ap.add_argument("--device", type=int, help="live: input device index (see `devices`)")
@@ -199,7 +235,13 @@ def main(argv=None) -> None:
     seed_everything(int(cfg.project.seed))
 
     c = args.command
-    if c in ("all", "download", "features", "train", "benchmark", "selftest"):
+    if args.profile:
+        cfg.live.profile = args.profile
+    if c in ("live", "benchmark", "prefetch", "all"):
+        from .live.profiles import apply_profile
+
+        apply_profile(cfg, args.overrides)
+    if c in ("all", "download", "features", "train", "benchmark", "selftest", "research", "simbench"):
         import logging
         from datetime import datetime
 
@@ -228,7 +270,10 @@ def main(argv=None) -> None:
     elif c == "train":
         from .train import train_one, write_report
 
-        for kind in (["hybrid", "classical"] if args.model == "both" else [args.model]):
+        from .models import MODEL_KINDS
+
+        kinds = {"both": ["hybrid", "classical"], "all": MODEL_KINDS}.get(args.model, [args.model])
+        for kind in kinds:
             train_one(cfg, kind)
         write_report(cfg)
     elif c == "report":
@@ -251,13 +296,25 @@ def main(argv=None) -> None:
     elif c == "live":
         from .live.pipeline import run_live
 
-        run_live(cfg, file=args.file, speak=True if args.speak else None)
+        run_live(cfg, file=args.file, speak=True if args.speak else None, broadcast=args.broadcast,
+                 gateway=args.gateway)
     elif c == "devices":
         from .live.pipeline import list_devices
 
         list_devices()
     elif c == "smoketest":
         cmd_smoketest(cfg)
+    elif c == "research":
+        from .research import run_research
+
+        run_research(cfg, models=args.models.split(",") if args.models else None, seeds=args.seeds,
+                     curve=[int(x) for x in args.curve.split(",") if x.strip()], whisper=args.whisper_baseline)
+    elif c == "simbench":
+        from .quantum.simbench import run_simbench
+
+        run_simbench(cfg)
+    elif c == "broadcast-test":
+        cmd_broadcast_test(cfg, args)
 
 
 if __name__ == "__main__":

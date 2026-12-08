@@ -1,0 +1,33 @@
+# Research track (external review, 4 Dec 2026): a task the frozen encoder does NOT already solve.
+# Five closely related Indo-Aryan languages, trained on ONE corpus (IndicVoices) so the classes
+# share recording conditions; out-of-domain test comes from DIFFERENT corpora (Kathbath, Shrutilipi).
+#
+#   python -m qasr download   --config configs/indo_aryan.yaml
+#   python -m qasr features   --config configs/indo_aryan.yaml
+#   python -m qasr research   --config configs/indo_aryan.yaml --seeds 5
+#   ...and the harder no-Whisper variant:  --set features.encoder=mel_stats
+extends: default.yaml
+
+paths:
+  data_dir: data_indo_aryan
+  checkpoints_dir: checkpoints/indo_aryan
+  results_dir: results/indo_aryan
+
+data:
+  labels: [hi, mr, mai, ne, ur]     # Hindi, Marathi, Maithili, Nepali, Urdu (Hindi-Urdu is the hardest pair)
+  sources:
+    - {name: iv_hi, repo: ai4bharat/IndicVoices, config: hindi,    split: train, lang: hi,  max_items: 6000, audio_col: audio_filepath, text_col: normalized, speaker_cols: [speaker_id]}
+    - {name: iv_mr, repo: ai4bharat/IndicVoices, config: marathi,  split: train, lang: mr,  max_items: 6000, audio_col: audio_filepath, text_col: normalized, speaker_cols: [speaker_id]}
+    - {name: iv_mai, repo: ai4bharat/IndicVoices, config: maithili, split: train, lang: mai, max_items: 6000, audio_col: audio_filepath, text_col: normalized, speaker_cols: [speaker_id]}
+    - {name: iv_ne, repo: ai4bharat/IndicVoices, config: nepali,   split: train, lang: ne,  max_items: 6000, audio_col: audio_filepath, text_col: normalized, speaker_cols: [speaker_id]}
+    - {name: iv_ur, repo: ai4bharat/IndicVoices, config: urdu,     split: train, lang: ur,  max_items: 6000, audio_col: audio_filepath, text_col: normalized, speaker_cols: [speaker_id]}
+    # ---- out-of-domain: other corpora, never trained on ----
+    - {name: kb_hi_ood, repo: ai4bharat/Kathbath, config: hindi,   split: valid, lang: hi,  max_items: 800, audio_col: audio_filepath, text_col: text, speaker_cols: [speaker_id], force_split: test_ood}
+    - {name: kb_mr_ood, repo: ai4bharat/Kathbath, config: marathi, split: valid, lang: mr,  max_items: 800, audio_col: audio_filepath, text_col: text, speaker_cols: [speaker_id], force_split: test_ood}
+    - {name: kb_ur_ood, repo: ai4bharat/Kathbath, config: urdu,    split: valid, lang: ur,  max_items: 800, audio_col: audio_filepath, text_col: text, speaker_cols: [speaker_id], force_split: test_ood}
+    - {name: sl_mai_ood, repo: ai4bharat/Shrutilipi, config: maithili, split: train, lang: mai, max_items: 800, audio_col: audio_filepath, text_col: text, speaker_cols: [], force_split: test_ood}
+    - {name: sl_ne_ood, repo: ai4bharat/Shrutilipi, config: nepali,   split: train, lang: ne,  max_items: 800, audio_col: audio_filepath, text_col: text, speaker_cols: [], force_split: test_ood}
+
+train:
+  models: [hybrid, classical, fourier, identity, frozen, linear]
+  source_weight: {}

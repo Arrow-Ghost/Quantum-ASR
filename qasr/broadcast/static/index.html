@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f1115">
+<title>Live captions</title>
+<style>
+  :root { --bg:#0f1115; --fg:#f3f4f6; --muted:#9aa3af; --line:#272b33; --accent:#4f9cff; --ok:#3ecf8e; --bad:#f87171; --size:28px; }
+  @media (prefers-color-scheme: light) { :root { --bg:#fafafa; --fg:#111827; --muted:#6b7280; --line:#e5e7eb; } }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--fg);
+    font-family: system-ui, -apple-system, "Segoe UI", "Nirmala UI", "Noto Sans Devanagari", sans-serif; }
+  header { position:sticky; top:0; display:flex; gap:8px; align-items:center; padding:10px 14px;
+    padding-top:max(10px, env(safe-area-inset-top)); background:var(--bg); border-bottom:1px solid var(--line); z-index:1; }
+  .dot { width:10px; height:10px; border-radius:50%; background:var(--bad); flex:none; }
+  .dot.on { background:var(--ok); }
+  #status { color:var(--muted); font-size:13px; flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  select, button { font:inherit; font-size:14px; color:var(--fg); background:transparent; border:1px solid var(--line);
+    border-radius:8px; padding:6px 10px; }
+  main { padding:16px 16px calc(24px + env(safe-area-inset-bottom)); max-width:900px; margin:0 auto; }
+  #now { min-height:40vh; display:flex; flex-direction:column; justify-content:flex-end; gap:10px; padding-bottom:16px;
+    border-bottom:1px solid var(--line); }
+  #now .main { font-size:var(--size); line-height:1.35; font-weight:600; }
+  #now .orig { font-size:calc(var(--size) * .6); color:var(--muted); line-height:1.4; }
+  #now .pending { color:var(--muted); font-style:italic; }
+  .hist { padding:12px 0; border-bottom:1px solid var(--line); }
+  .hist .main { font-size:calc(var(--size) * .62); line-height:1.4; }
+  .hist .orig { font-size:calc(var(--size) * .45); color:var(--muted); margin-top:2px; }
+  .empty { color:var(--muted); text-align:center; padding:20vh 0; }
+</style>
+</head>
+<body>
+<header>
+  <span class="dot" id="dot" aria-hidden="true"></span>
+  <span id="status">Connecting…</span>
+  <select id="lang" aria-label="Caption language">
+    <option value="en">English</option>
+    <option value="hi">हिन्दी</option>
+    <option value="both">Both</option>
+  </select>
+  <button id="smaller" aria-label="Smaller text">A−</button>
+  <button id="bigger" aria-label="Bigger text">A+</button>
+</header>
+<main>
+  <section id="now" aria-live="polite"><div class="empty">Captions appear here when the speaker talks.</div></section>
+  <section id="history"></section>
+</main>
+<script>
+(() => {
+  const store = (k, v) => { try { v === undefined ? (v = localStorage.getItem(k)) : localStorage.setItem(k, v); } catch (e) {} return v; };
+  const sel = document.getElementById("lang"), now = document.getElementById("now"), hist = document.getElementById("history");
+  const dot = document.getElementById("dot"), status = document.getElementById("status");
+  let size = parseInt(store("qasr.size") || "28", 10); sel.value = store("qasr.lang") || "en";
+  const setSize = s => { size = Math.max(16, Math.min(56, s)); document.documentElement.style.setProperty("--size", size + "px"); store("qasr.size", String(size)); };
+  setSize(size);
+  document.getElementById("smaller").onclick = () => setSize(size - 4);
+  document.getElementById("bigger").onclick = () => setSize(size + 4);
+  const items = new Map(); const order = [];
+  // a sentence exists in both languages: transcript (src) + translation (tgt)
+  const textIn = (e, lang) => e.src === lang ? e.text : (e.tgt === lang ? e.translation : "");
+  function view(e) {
+    const want = sel.value;
+    if (want === "both") return { main: e.translation || "…", orig: e.text };
+    const main = textIn(e, want);
+    const other = want === e.src ? e.translation : e.text;
+    return { main: main || "…", orig: sel.value === e.src ? "" : other, pending: !main };
+  }
+  function el(e, cls) {
+    const v = view(e), d = document.createElement("div"); d.className = cls;
+    const m = document.createElement("div"); m.className = "main" + (v.pending ? " pending" : ""); m.textContent = v.main;
+    m.lang = sel.value === "both" ? e.tgt : sel.value; d.appendChild(m);
+    if (v.orig) { const o = document.createElement("div"); o.className = "orig"; o.textContent = v.orig; o.lang = e.src; d.appendChild(o); }
+    return d;
+  }
+  function render() {
+    if (!order.length) return;
+    const last = items.get(order[order.length - 1]);
+    now.replaceChildren(...el(last, "cur").childNodes);
+    hist.replaceChildren(...order.slice(0, -1).reverse().slice(0, 40).map(id => el(items.get(id), "hist")));
+  }
+  sel.onchange = () => { store("qasr.lang", sel.value); render(); };
+  function onMsg(ev) {
+    let e; try { e = JSON.parse(ev.data); } catch (err) { return; }
+    if (e.type !== "caption") return;
+    if (!items.has(e.id)) { order.push(e.id); if (order.length > 200) items.delete(order.shift()); }
+    items.set(e.id, Object.assign(items.get(e.id) || {}, e)); render();
+  }
+  let wsPort = 8765, retry = 500;
+  async function connect() {
+    try { const c = await (await fetch("config.json", { cache: "no-store" })).json(); wsPort = c.ws_port || wsPort; } catch (e) {}
+    const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.hostname}:${wsPort}`);
+    ws.onopen = () => { dot.classList.add("on"); status.textContent = "Live"; retry = 500; };
+    ws.onmessage = onMsg;
+    ws.onclose = () => { dot.classList.remove("on"); status.textContent = "Reconnecting…"; setTimeout(connect, retry); retry = Math.min(retry * 2, 8000); };
+    ws.onerror = () => ws.close();
+  }
+  connect();
+  // keep the phone screen on while reading captions
+  async function wake() { try { if ("wakeLock" in navigator) await navigator.wakeLock.request("screen"); } catch (e) {} }
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") wake(); });
+  wake();
+})();
+</script>
+</body>
+</html>

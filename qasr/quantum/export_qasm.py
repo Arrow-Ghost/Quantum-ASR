@@ -61,7 +61,7 @@ def export(cfg: Config) -> list[Path]:
     if test is not None:
         x = torch.from_numpy(test["X"][:1, 0]).float()
         with torch.no_grad():
-            z = math.pi * torch.tanh(model.proj(model.norm(x)))
+            z = model.front(x)
             ang = ql.angles(z)[0].numpy()
         p2 = rd / "lid_circuit_sample.qasm"
         p2.write_text(_emit(spec, lambda a: f"{ang[a]:.8f}",

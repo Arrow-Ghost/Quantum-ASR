@@ -21,7 +21,14 @@ from ..utils import get_logger, read_jsonl, write_json
 
 log = get_logger("qasr.download")
 
-LANG_LABEL = {"hi": 0, "en": 1}
+DEFAULT_LABELS = ["hi", "en"]
+
+
+def label_index(cfg: Config, lang: str) -> int:
+    labels = list(cfg.data.get("labels") or DEFAULT_LABELS)
+    if lang not in labels:
+        raise ValueError(f"source language {lang!r} is not in data.labels {labels}")
+    return labels.index(lang)
 
 
 def _speaker_key(row: dict, cols: list[str], source: str, fallback: str) -> str:
@@ -106,9 +113,14 @@ def download_source(cfg: Config, src: Config, scale: float = 1.0, max_retries: i
                     rel = Path("clips") / src.name / f"{cid}.flac"
                     save_flac(root / rel, x)
                     split = src.get("force_split") or _assign_split(spk, list(d.split_ratio), seed)
+                    if not src.get("force_split") and src.get("ood_fraction"):
+                        # hold out whole speakers (incl. unseen districts) as a genuine OOD set
+                        h = int(hashlib.md5(f"ood:{seed}:{spk}".encode("utf-8")).hexdigest(), 16) % 10_000 / 10_000.0
+                        if h < float(src.ood_fraction):
+                            split = "test_ood"
                     rec = {
                         "id": cid, "path": rel.as_posix(), "source": src.name, "lang": src.lang,
-                        "label": LANG_LABEL[src.lang], "speaker": spk, "split": split,
+                        "label": label_index(cfg, src.lang), "speaker": spk, "split": split,
                         "duration": round(len(x) / SR, 3),
                         "text": str(row.get(src.get("text_col") or "", "") or ""),
                     }

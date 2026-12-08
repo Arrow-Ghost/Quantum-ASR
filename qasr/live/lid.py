@@ -40,6 +40,7 @@ class LanguageIdentifier:
 
         if self.mode == "quantum":
             self.head, meta = load_lid_checkpoint(ck, device)
+            self.labels = list(_wrap(meta["config"]).data.get("labels") or ["hi", "en"])
             fcfg = _wrap(meta["config"]).features
             if fcfg.encoder == "whisper_base":
                 self.embedder = WhisperEmbedder(fcfg.whisper_model, device, fcfg.pooling,
@@ -56,7 +57,9 @@ class LanguageIdentifier:
     def __call__(self, wav: np.ndarray) -> tuple[str, float]:
         if self.mode == "quantum":
             emb = torch.from_numpy(self.embedder([wav])).to(self.device)
-            p_en = torch.softmax(self.head(emb), -1)[0, 1].item()
+            prob = torch.softmax(self.head(emb), -1)[0]
+            k = int(prob.argmax())
+            return self.labels[k], float(prob[k])
         else:
             feats = self.embedder._mel([wav]).to(self.device, self.whisper.dtype)
             dec = torch.tensor([[self.sot]], device=self.device)
