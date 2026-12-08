@@ -30,6 +30,7 @@ jiwer>=3.0
 # --- quantum reference backend + fair simulator benchmark (python -m qasr simbench)
 pennylane>=0.40
 pennylane-lightning>=0.40
+qulacs>=0.6
 
 # --- CPU int8 profile (English ASR on CTranslate2)
 faster-whisper>=1.1

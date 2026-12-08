@@ -234,6 +234,80 @@ class PennyLaneBackend:
         return out.to(angles.device, torch.float32)
 
 
+# ===================================================================== Qulacs
+class _QulacsFn(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, angles, be):
+        a = angles.detach().to("cpu", torch.float64).numpy()
+        out = np.empty((a.shape[0], be.n), dtype=np.float64)
+        for b in range(a.shape[0]):
+            st = be._run(a[b])
+            for q in range(be.n):
+                out[b, q] = be.obs_z[q].get_expectation_value(st)
+        ctx.be = be
+        ctx.save_for_backward(angles)
+        return torch.from_numpy(out).to(angles.device, torch.float32)
+
+    @staticmethod
+    def backward(ctx, grad_out):
+        (angles,) = ctx.saved_tensors
+        be, qulacs = ctx.be, ctx.be.qulacs
+        a = angles.detach().to("cpu", torch.float64).numpy()
+        g = grad_out.detach().to("cpu", torch.float64).numpy()
+        ga = np.zeros_like(a)
+        for b in range(a.shape[0]):
+            be._set(a[b])
+            obs = qulacs.Observable(be.n)
+            for q in range(be.n):
+                if g[b, q] != 0.0:
+                    obs.add_operator(float(g[b, q]), f"Z {q}")
+            grads = be.circuit.backprop(obs)  # d<O>/d(parameter), one per rotation gate
+            for k, ai in enumerate(be.param_angle):
+                ga[b, ai] -= grads[k]  # qulacs rotations use exp(+i t P / 2): opposite sign
+        return torch.from_numpy(ga).to(angles.device, angles.dtype), None
+
+
+class QulacsBackend:
+    """Same circuit on Qulacs (C++ statevector, CPU; qulacs-gpu for CUDA). Qulacs rotation gates
+    are exp(+i t P/2), so every angle is negated to match RX/RY/RZ = exp(-i t P/2) used here."""
+
+    name = "qulacs"
+
+    def __init__(self, spec: CircuitSpec, device: torch.device):
+        import qulacs
+
+        self.qulacs, self.n = qulacs, spec.n_qubits
+        self.circuit = qulacs.ParametricQuantumCircuit(self.n)
+        add = {RX: self.circuit.add_parametric_RX_gate, RY: self.circuit.add_parametric_RY_gate,
+               RZ: self.circuit.add_parametric_RZ_gate}
+        self.param_angle = []
+        for t, q0, q1, a in zip(spec.gate_type, spec.q0, spec.q1, spec.angle_idx):
+            if t == CNOT:
+                self.circuit.add_CNOT_gate(q0, q1)
+            else:
+                add[t](q0, 0.0)
+                self.param_angle.append(a)
+        self.obs_z = []
+        for q in range(self.n):
+            o = qulacs.Observable(self.n)
+            o.add_operator(1.0, f"Z {q}")
+            self.obs_z.append(o)
+        self.state = qulacs.QuantumState(self.n)
+
+    def _set(self, a: np.ndarray) -> None:
+        for k, ai in enumerate(self.param_angle):
+            self.circuit.set_parameter(k, -float(a[ai]))
+
+    def _run(self, a: np.ndarray):
+        self._set(a)
+        self.state.set_zero_state()
+        self.circuit.update_quantum_state(self.state)
+        return self.state
+
+    def __call__(self, angles: torch.Tensor) -> torch.Tensor:
+        return _QulacsFn.apply(angles, self)
+
+
 # ================================================================== selection
 def self_test(backend, spec: CircuitSpec, device: torch.device, batch: int = 7, tol: float = 2e-4) -> float:
     """Compare forward values and adjoint gradients with the torch reference."""
@@ -257,6 +331,11 @@ def self_test(backend, spec: CircuitSpec, device: torch.device, batch: int = 7, 
 
 def make_backend(spec: CircuitSpec, device: torch.device, preference: str = "auto", threads: int = 256,
                  pl_device: str = "lightning.qubit"):
+    if preference == "qulacs":
+        be = QulacsBackend(spec, device)
+        err = self_test(be, spec, device)
+        log.info("quantum backend qulacs passed self-test (max err %.1e)", err)
+        return be
     if preference.startswith("pennylane"):
         # "pennylane" or "pennylane:<device>"
         dev = preference.split(":", 1)[1] if ":" in preference else pl_device

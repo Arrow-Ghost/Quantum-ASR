@@ -1,4 +1,4 @@
-"""Fair simulator benchmark (review item 6): our kernels vs PennyLane devices vs PyTorch.
+"""Fair simulator benchmark (review item 6): our kernels vs Qulacs vs PennyLane devices vs PyTorch.
 
 Same circuit (data re-uploading, CNOT ring), same angles, same work: forward <Z_q> for
 every qubit plus the gradient of a weighted sum w.r.t. every angle. Each backend first
@@ -22,8 +22,9 @@ from .circuit import build_reuploading_circuit
 
 log = get_logger("qasr.simbench")
 
-CPU_BACKENDS = ["torch", "cpu_kernel", "pennylane:lightning.qubit", "pennylane:lightning.kokkos",
+CPU_BACKENDS = ["torch", "cpu_kernel", "qulacs", "pennylane:lightning.qubit", "pennylane:lightning.kokkos",
                 "pennylane:default.qubit"]
+# pennylane:lightning.gpu is built on NVIDIA cuStateVec (cuQuantum): it is the cuStateVec comparison
 GPU_BACKENDS = ["torch", "cuda_kernel", "pennylane:lightning.gpu"]
 
 
